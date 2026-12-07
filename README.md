@@ -170,7 +170,7 @@ blog-cli build --help
 | `description` | 否 | - | 页面 `<meta description>` 与相册说明 |
 | `cover` | 否 | 首个子项封面 | 相册封面图路径或外链 URL |
 | `slug` | 否 | 使用 `title` | 自定义 URL 路径段（适合中文标题想用英文短链的场景） |
-| `about` | 否 | 继承父级 | 导航栏右上角链接，包含 `text` 与 `url` |
+| `about` | 否 | 继承父级 | 导航栏链接（桌面端右下角 / 移动端右上角），包含 `text` 与 `url`；省略或零配置时不展示 |
 | `extra` | 否 | 继承父级 | CDN 图床 EXIF 接口配置（见下文） |
 | `base_url` | 否 | `""` | 子路径部署前缀（仅根节点配置，例如 `"/photo"`） |
 | `site_url` | 否 | - | 站点完整域名（例如 `"https://example.com"`），配置后自动生成 `public/sitemap.xml` |
@@ -187,6 +187,45 @@ blog-cli build --help
 | `description` | 否 | - | 图片描述，显示在灯箱字幕区域 |
 | `exif` | 否 | 自动解析 | 手动声明 EXIF（`focal`、`iso`、`shutter`、`aperture`），会与本地自动解析结果合并并优先采用手动值 |
 | `extra` | 否 | 继承相册 | 覆盖所属相册的 CDN EXIF 配置 |
+
+### “关于我”按钮展示说明
+
+- **触发条件**：仅当配置中包含 `about`（含 `text` 和 `url`）时才会渲染；配置在根节点后会自动继承到所有子相册。
+  - **零配置模式 / `blog-cli scan`**：默认不包含 `about` 字段，因此不会展示；运行 `blog-cli scan` 导出 `config.json` 后手动添加 `about` 并重新构建即可显示。
+  - **`blog-cli init`**：会默认附带一个示例 `about` 配置。
+- **位置与预览方式**：桌面端固定在页面底部栏**右下角**，移动端（≤ `736px`）会移动到顶部栏**右上角**。由于页面依赖 `/assets/...` 加载样式与脚本来滑入显示底部栏，**请使用 `blog-cli serve --build --open` 或 HTTP 服务器预览**，不要直接双击 `file://` 打开 `public/index.html`（否则底部栏与“关于我”不会显示）。
+
+---
+
+## 日常更新与维护（增删照片 / 配置文件）
+
+### 1. 新增、替换或删除照片（`image/`）
+
+根据你当前是否显式维护了 `children` 列表，操作方式有所区别：
+
+- **零配置模式，或配置根节点省略了 `children`**（如 `blog-cli init` 生成的初始配置）：
+  - 直接在 `image/` 中新增、替换或删除照片/子文件夹后，重新运行一次构建即可自动同步：
+    ```bash
+    blog-cli build
+    # 或构建并预览
+    blog-cli serve --build --open
+    ```
+- **配置文件中显式写了 `children` 列表**：
+  - **新增照片**：将照片放入 `image/` 后，需在 `config.json` 对应位置补充该照片条目再执行 `blog-cli build`；若想直接用当前 `image/` 目录重建配置文件，可执行 `blog-cli scan --force`（**注意：会覆盖手写的 `title`、`description`、`about` 等自定义字段**）。
+  - **删除照片**：从 `image/` 删除照片后，**必须同时删除 `config.json` 中的对应条目**，再运行 `blog-cli build`（否则构建会打印 `⚠️ 未找到本地图片` 警告，且页面该卡片会裂图）。
+  - **提示**：如果你希望“保留全局配置（如 `title`、`about`、`base_url`），同时又让相册和照片始终自动跟随 `image/` 目录变化”，最省心的做法是**保留 `config.json` 里的全局字段，删除 `children` 字段**，并用各子目录的 `album.json` 补充相册信息。
+
+### 2. 新增、修改或删除配置文件
+
+- **新增或修改配置文件**：
+  - 按 `config.json` → `config.yml` → `config.yaml` 优先级读取。无论是新建 `config.json`（如通过 `blog-cli init` / `blog-cli scan`），还是修改了 `about`、`slug`、`exif` 或子目录下的 `album.json`，只需重新运行 `blog-cli build` 即可生效。
+- **删除配置文件**：
+  - 删除根目录的 `config.json` / `config.yml` 后，下次运行 `blog-cli build` 会自动回退为**零配置模式**（扫描 `image/` 目录重新生成站点，原配置中的 `about`、`base_url`、外链图等自定义内容不再保留）；如需重新导出配置可运行 `blog-cli scan`。
+
+### 3. 旧产物与缓存清理
+
+- **旧页面自动清理**：每次执行 `blog-cli build` 都会先清空再重建 `public/`，已删除的照片、图片原图、缩略图和旧相册页面都会自动清除，不会残留。
+- **缩略图缓存 `.blog-cache/`**：未修改的本地照片会直接复用 `.blog-cache/thumbs/` 中的缩略图缓存，替换同名文件也会自动识别重算；如需手动清理缓存或释放磁盘空间，直接删除 `.blog-cache/` 目录后重新 `blog-cli build` 即可。
 
 ---
 
@@ -213,10 +252,63 @@ blog-cli build --help
 
 ## 部署上线
 
-构建完成后的 `public/` 目录即为纯静态网站，可直接上传至 Nginx、Cloudflare Pages、Vercel 或 GitHub Pages。
+构建完成后的 `public/` 目录即为纯静态网站，**不需要在服务器上安装 Rust 或运行 `blog-cli`**，将 `public/` 部署到任意静态托管或自有服务器即可。
+
+### 1. 部署到自有服务器（VPS + `rsync` + Nginx / Caddy）
+
+1. **本地构建并增量同步到服务器**：
+   ```bash
+   # 构建静态站点
+   blog-cli build
+
+   # 增量同步到服务器（--delete 会同步清理线上已删除的照片和旧页面）
+   rsync -avz --delete ./public/ root@your-server-ip:/var/www/photo/
+   ```
+   > 后续每次更新照片或配置，只需重新执行以上两条命令（也可写进脚本一键发布）。
+
+2. **服务器端配置**（任选 Nginx 或 Caddy）：
+   - **Nginx 示例**（如 `/etc/nginx/conf.d/photo.conf`）：
+     ```nginx
+     server {
+         listen 80;
+         server_name photo.example.com;
+
+         root /var/www/photo;
+         index index.html;
+
+         location / {
+             try_files $uri $uri/ =404;
+         }
+
+         # 图片与静态资源开启长缓存
+         location ~* \.(jpg|jpeg|png|webp|gif|ico|css|js|svg|woff2?)$ {
+             expires 30d;
+             add_header Cache-Control "public, immutable";
+         }
+     }
+     ```
+     配置完成后执行 `nginx -t && systemctl reload nginx`，建议使用 `certbot` 配置 HTTPS。
+   - **Caddy 示例**（自动签发和续期 HTTPS）：
+     ```caddyfile
+     photo.example.com {
+         root * /var/www/photo
+         file_server
+         encode zstd gzip
+     }
+     ```
+
+### 2. 部署到静态托管平台 / 对象存储
+
+可直接将 `public/` 上传或设置为发布目录（适用于 Cloudflare Pages、Vercel、GitHub Pages、阿里云 OSS / 腾讯云 COS 静态网站托管等）：
 
 - **部署在域名根目录**（如 `https://photo.example.com/`）：`base_url` 留空即可。
-- **部署在子路径**（如 `https://username.github.io/photo/`）：在根节点配置 `"base_url": "/photo"`，所有页面链接、面包屑、图片与静态资源会自动加上 `/photo` 前缀。
+- **部署在子路径**（如 `https://username.github.io/photo/`）：在根节点配置 `"base_url": "/photo"` 后重新 `blog-cli build`，所有页面链接、面包屑、图片与静态资源会自动加上 `/photo` 前缀。
+
+### 3. 上线前检查
+
+- 配置 `"site_url": "https://你的域名"` 可自动生成 `public/sitemap.xml`；
+- 本地照片较多时建议保持默认缩略图生成（勿加 `--no-thumbs`），网格列表仅加载几十 KB 的 `thumbs/`，可显著降低服务器带宽占用；
+- 若线上开启 HTTPS，外链图片（如七牛云）地址也请使用 `https://`，避免浏览器混合内容拦截。
 
 ---
 
