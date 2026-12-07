@@ -166,7 +166,8 @@
 
         // Internal link? Skip.
         if (!href
-            || href.charAt(0) == '#')
+            || href.charAt(0) == '#'
+            || href.indexOf('javascript:') === 0)
             return;
 
         // Redirect on click.
@@ -223,34 +224,72 @@
             // <img> (which is then hidden). Gives us way more flexibility.
 
             // Set background.
-            $image.css('background-image', 'url(' + $image_img.attr('src') + ')');
-            setTimeout(function () {
-                if ($image_img.next().hasClass('exif-wrapper')) {
-                    return
-                }
-                $.get($image_img.attr('src').replace(__imageStyleSuffix || '', '') + (__imageExifSuffix || ''), function (e) {
-                    if (e.FNumber) {
-                        var aperture = e.FNumber.val;
-                        var shutter = e.ExposureTime.val;
-                        var iso = e.ISOSpeedRatings.val;
-                        var focal = e.FocalLengthIn35mmFilm.val + 'mm';
-                        $image_img.attr('data-exif', JSON.stringify({
-                            aperture: aperture,
-                            shutter: shutter,
-                            iso: iso,
-                            focal: focal
-                        }))
-                        var t = document.createElement('span');
-                        t.className = 'exif-wrapper';
-                        var cd = '<span class="exif-item"><image class="exif-icon" src="http://s2.idinr.com/focus.png"/><span class="exif-text">' + focal + '</span></span>';
-                        cd += '<span class="exif-item"><image class="exif-icon" src="http://s2.idinr.com/iso.png"/><span class="exif-text">' + iso + '</span></span>';
-                        cd += '<span class="exif-item"><image class="exif-icon" src="http://s2.idinr.com/shutter.png"/><span class="exif-text">' + aperture + '</span></span>';
-                        cd += '<span class="exif-item"><image class="exif-icon" src="http://s2.idinr.com/timer.png"/><span class="exif-text">' + shutter + '</span></span>';
-                        t.innerHTML = cd;
-                        $image_img.after(t);
+            var imgSrc = $image_img.attr('src');
+            $image.css('background-image', 'url(' + imgSrc + ')');
+            var hasExifSuffix = typeof __imageExifSuffix === 'string' && __imageExifSuffix.length > 0;
+            var isRemoteImg = imgSrc && (/^https?:\/\//i.test(imgSrc) || imgSrc.indexOf('//') === 0);
+            if (hasExifSuffix && isRemoteImg) {
+                setTimeout(function () {
+                    if ($image_img.next().hasClass('exif-wrapper')) {
+                        return;
                     }
-                })
-            }, 1500)
+                    var styleSuffix = (typeof __imageStyleSuffix === 'string') ? __imageStyleSuffix : '';
+                    var baseImgSrc = (styleSuffix && imgSrc.slice(-styleSuffix.length) === styleSuffix)
+                        ? imgSrc.slice(0, imgSrc.length - styleSuffix.length)
+                        : imgSrc;
+                    var queryUrl = baseImgSrc + __imageExifSuffix;
+                    $.get(queryUrl, function (e) {
+                        if (!e) return;
+                        var items = [];
+                        var exifData = {};
+                        if (e.FocalLengthIn35mmFilm && e.FocalLengthIn35mmFilm.val) {
+                            var rawFocal = String(e.FocalLengthIn35mmFilm.val);
+                            var focal = /mm$/i.test(rawFocal) ? rawFocal : (rawFocal + 'mm');
+                            exifData.focal = focal;
+                            items.push({ icon: '#icon-focal', text: focal });
+                        }
+                        if (e.ISOSpeedRatings && e.ISOSpeedRatings.val) {
+                            var iso = String(e.ISOSpeedRatings.val);
+                            exifData.iso = iso;
+                            items.push({ icon: '#icon-iso', text: iso });
+                        }
+                        if (e.ExposureTime && e.ExposureTime.val) {
+                            var rawShutter = String(e.ExposureTime.val);
+                            var shutter = /(s|sec\.?)$/i.test(rawShutter) ? rawShutter : (rawShutter + 's');
+                            exifData.shutter = shutter;
+                            items.push({ icon: '#icon-shutter', text: shutter });
+                        }
+                        if (e.FNumber && e.FNumber.val) {
+                            var rawAperture = String(e.FNumber.val);
+                            var aperture = /^f\//i.test(rawAperture) ? rawAperture : ('f/' + rawAperture);
+                            exifData.aperture = aperture;
+                            items.push({ icon: '#icon-aperture', text: aperture });
+                        }
+                        if (items.length === 0) return;
+                        $image_img.attr('data-exif', JSON.stringify(exifData));
+                        var wrapper = document.createElement('span');
+                        wrapper.className = 'exif-wrapper';
+                        var svgNS = 'http://www.w3.org/2000/svg';
+                        for (var i = 0; i < items.length; i++) {
+                            var itemEl = document.createElement('span');
+                            itemEl.className = 'exif-item';
+                            var svg = document.createElementNS(svgNS, 'svg');
+                            svg.setAttribute('class', 'exif-icon');
+                            svg.setAttribute('aria-hidden', 'true');
+                            var use = document.createElementNS(svgNS, 'use');
+                            use.setAttribute('href', items[i].icon);
+                            svg.appendChild(use);
+                            var txt = document.createElement('span');
+                            txt.className = 'exif-text';
+                            txt.textContent = items[i].text;
+                            itemEl.appendChild(svg);
+                            itemEl.appendChild(txt);
+                            wrapper.appendChild(itemEl);
+                        }
+                        $image_img.after(wrapper);
+                    });
+                }, 500);
+            }
             // Set background position.
             if (x = $image_img.data('position'))
                 $image.css('background-position', x);
@@ -262,10 +301,12 @@
 
 
         if ($linkImage.length !== 0) {
-            $linkImage.css('background-image', 'url(' + $link_img.attr('src') + ')');
-            if (y = $link_img.data('position'))
-                $linkImage.css('background-position', x);
-            $link_img.hide();
+            if ($link_img.length !== 0 && $link_img.attr('src')) {
+                $linkImage.css('background-image', 'url(' + $link_img.attr('src') + ')');
+                if (y = $link_img.data('position'))
+                    $linkImage.css('background-position', y);
+                $link_img.hide();
+            }
         }
 
     });

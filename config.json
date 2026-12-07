@@ -1,14 +1,44 @@
 {
-  "title": "title",
-  "description": "description",
-  "author": "author",
+  "title": "相册",
+  "about": {
+    "text": "关于我",
+    "url": "https://883884.xyz"
+  },
   "children": [
     {
-        "url": "url"
+      "title": "乐高乐园",
+      "children": [
+        {
+          "title": "DSC07357",
+          "url": "乐高乐园/DSC07357.jpg",
+          "category": "photo"
+        },
+        {
+          "title": "DSC07372",
+          "url": "乐高乐园/DSC07372.jpg",
+          "category": "photo"
+        }
+      ],
+      "category": "gallery",
+      "cover": "乐高乐园/DSC07357.jpg"
     },
     {
-        "title": "title",
-        "url": "url"
+      "title": "海",
+      "children": [
+        {
+          "title": "20260801_070659_1A2999B3",
+          "url": "海/20260801_070659_1A2999B3.jpeg",
+          "category": "photo"
+        }
+      ],
+      "category": "gallery",
+      "cover": "海/20260801_070659_1A2999B3.jpeg"
+    },
+    {
+      "title": "DSC00651",
+      "url": "DSC00651.jpg",
+      "category": "photo"
     }
-  ]
+  ],
+  "category": "gallery"
 }

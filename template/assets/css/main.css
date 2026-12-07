@@ -1655,7 +1655,9 @@ input, select, textarea {
 			}
 			#main .thumb .icon-album {
 				width: 1em;
+				height: 1em;
 				vertical-align: middle;
+				color: #fff;
 			}
 
 			#main .thumb > p {
@@ -2087,6 +2089,7 @@ input, select, textarea {
 
 .exif-icon {
     width: 15px;
+    height: 15px;
     flex-shrink: 0;
-    height: auto;
+    color: #fff;
 }

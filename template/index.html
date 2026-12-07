@@ -4,63 +4,107 @@
 	html5up.net | @ajlkn
 	Free for personal and commercial use under the CCA 3.0 license (html5up.net/license)
 -->
+{% set base = base_url | default(value="") %}
 <html>
 	<head>
-		<title>{{title}}</title>
+		<title>{{ title }}</title>
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
-        {% if description %}
-        <meta name="description" content="{{ description }}">
-        {% endif %}
-        <link rel="stylesheet" href="/assets/css/main.css" />
-		<noscript><link rel="stylesheet" href="/assets/css/noscript.css" /></noscript>
+		{% if description %}
+		<meta name="description" content="{{ description }}" />
+		<meta property="og:description" content="{{ description }}" />
+		{% endif %}
+		<meta property="og:title" content="{{ title }}" />
+		<link rel="icon" href="{{ base }}/favicon.ico" />
+		<link rel="stylesheet" href="{{ base }}/assets/css/main.css" />
+		<noscript><link rel="stylesheet" href="{{ base }}/assets/css/noscript.css" /></noscript>
+		{% if analytics_baidu %}
 		<script>
 			var _hmt = _hmt || [];
 			(function () {
 				var hm = document.createElement("script");
-				hm.src = "https://hm.baidu.com/hm.js?f80be6031ec21350ab69a7b938cf4533";
+				hm.src = "https://hm.baidu.com/hm.js?{{ analytics_baidu }}";
 				var s = document.getElementsByTagName("script")[0];
 				s.parentNode.insertBefore(hm, s);
 			})();
 		</script>
-        {% if extra %}
-        <script>
-            
-            var __imageExifSuffix = '{{ extra.image_exif_query_suffix }}';
-            var __imageStyleSuffix = '{{ extra.image_style_suffix }}';
-        </script>
-        {% endif %}
+		{% endif %}
+		{% if extra %}
+		<script>
+			var __imageExifSuffix = {{ extra.image_exif_query_suffix | json_encode() | safe }};
+			var __imageStyleSuffix = {{ extra.image_style_suffix | json_encode() | safe }};
+		</script>
+		{% endif %}
 	</head>
 	<body class="is-preload">
+		<svg xmlns="http://www.w3.org/2000/svg" style="display: none;" aria-hidden="true">
+			<symbol id="icon-focal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+				<circle cx="12" cy="12" r="9" />
+				<circle cx="12" cy="12" r="4" />
+				<line x1="12" y1="3" x2="12" y2="5" />
+				<line x1="12" y1="19" x2="12" y2="21" />
+				<line x1="3" y1="12" x2="5" y2="12" />
+				<line x1="19" y1="12" x2="21" y2="12" />
+			</symbol>
+			<symbol id="icon-iso" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+				<rect x="2" y="5" width="20" height="14" rx="2" />
+				<text x="12" y="15" text-anchor="middle" font-size="8.5" font-weight="bold" fill="currentColor" stroke="none" font-family="sans-serif">ISO</text>
+			</symbol>
+			<symbol id="icon-shutter" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+				<circle cx="12" cy="13" r="8" />
+				<polyline points="12 9 12 13 15 15" />
+				<line x1="9" y1="2" x2="15" y2="2" />
+				<line x1="12" y1="2" x2="12" y2="5" />
+			</symbol>
+			<symbol id="icon-aperture" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+				<circle cx="12" cy="12" r="10" />
+				<line x1="14.31" y1="8" x2="20.05" y2="17.94" />
+				<line x1="9.69" y1="8" x2="21.17" y2="8" />
+				<line x1="7.38" y1="12" x2="13.12" y2="2.06" />
+				<line x1="9.69" y1="16" x2="3.95" y2="6.06" />
+				<line x1="14.31" y1="16" x2="2.83" y2="16" />
+				<line x1="16.62" y1="12" x2="10.88" y2="21.94" />
+			</symbol>
+			<symbol id="icon-album" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+				<rect x="3" y="6" width="15" height="14" rx="2" />
+				<path d="M7 6V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-1" />
+				<circle cx="8.5" cy="11.5" r="1.5" />
+				<polyline points="18 16 14 12 8 18" />
+			</symbol>
+		</svg>
 
 		<!-- Wrapper -->
 			<div id="wrapper" class="main-wrapper">
 
 				<!-- Header -->
 					<header id="header">
-						
-                        <h1>
-                            {% if author %}
-                            <a href="/"><strong>{{author}}</strong></a>
-                            {% else %}
-                            <a href="/"><strong><i class="fa fa-home"></i></strong></a>
-                            {% endif %}
-                            {% if breadcrumbs %}
-                                {% for item in breadcrumbs %}
-                                    {% if item.current %}
-                                    <a href="javascript:;" class="breadcrumbs-current"><strong>/ {{item.title}}</strong></a>
-                                    {% else %}
-                                    <a href="{{item.path}}"><strong>/ {{item.title}}</strong></a>
-                                    {% endif %}
-                                {% endfor %}
-                            {% endif %}
-                        </h1>
-						
+						<h1>
+							{% if breadcrumbs %}
+								{% for item in breadcrumbs %}
+									{% if loop.first %}
+										{% if item.current %}
+											<span class="breadcrumbs-current"><strong><i class="fa fa-home"></i> {{ item.title }}</strong></span>
+										{% else %}
+											<a href="{{ item.path }}"><strong><i class="fa fa-home"></i> {{ item.title }}</strong></a>
+										{% endif %}
+									{% else %}
+										{% if item.current %}
+											<span class="breadcrumbs-current"><strong> / {{ item.title }}</strong></span>
+										{% else %}
+											<a href="{{ item.path }}"><strong> / {{ item.title }}</strong></a>
+										{% endif %}
+									{% endif %}
+								{% endfor %}
+							{% endif %}
+						</h1>
+
+						{% if about %}
 						<nav>
 							<ul>
-								<li><a href="http://idinr.com" class="icon solid fa-info-circle">About Me</a></li>
+								<li><a href="{{ about.url }}" class="icon solid fa-info-circle">{{ about.text }}</a></li>
 							</ul>
 						</nav>
+						{% endif %}
 					</header>
 
 				<!-- Main -->
@@ -68,119 +112,70 @@
 						{% if children %}
 							{% for item in children %}
 							<article class="thumb">
-								{% if item.category == "album" %}
-									<a href="{{item.path}}" class="link">
-										<img src="{{item.url}}" alt="" />
+								{% if item.category == "gallery" %}
+									<a href="{{ item.path }}" class="link">
+										{% if item.cover_thumb or item.cover %}
+										<img src="{{ item.cover_thumb | default(value=item.cover) }}" alt="{{ item.title }}" loading="lazy" decoding="async" />
+										{% endif %}
 									</a>
 								{% else %}
-									<a href="{{item.url}}" class="image">
-										<img src="{{item.url}}" alt="" />
-                                        {% if item.exif %}
-                                            {% if item.exif.parsed %}
-                                                <span class="exif-wrapper">
-                                                    {% if item.exif.focal %}
-                                                    <span class="exif-item">
-                                                        <img class="exif-icon" src="http://s2.idinr.com/focus.png">
-                                                        <span class="exif-text">{{item.exif.focal}}</span>
-                                                    </span>
-                                                    {% endif %}
-                                                    {% if item.exif.iso %}
-                                                        <span class="exif-item">
-                                                            <img class="exif-icon" src="http://s2.idinr.com/iso.png">
-                                                            <span class="exif-text">{{item.exif.iso}}</span>
-                                                        </span>
-                                                    {% endif %}
-                                                    {% if item.exif.shutter %}
-                                                    <span class="exif-item">
-                                                        <img class="exif-icon" src="http://s2.idinr.com/shutter.png">
-                                                        <span class="exif-text">{{item.exif.shutter}}</span>
-                                                    </span>
-                                                    {% endif %}
-                                                    {% if item.exif.aperture %}
-                                                    <span class="exif-item">
-                                                        <img class="exif-icon" src="http://s2.idinr.com/timer.png">
-                                                        <span class="exif-text">{{item.exif.aperture}}sec.</span>
-                                                    </span>
-                                                    {% endif %}
-                                                </span>
-                                            {% endif %}
-                                        {% endif %}
+									<a href="{{ item.url }}" class="image">
+										<img src="{{ item.thumb_url | default(value=item.url) }}" alt="{{ item.title | default(value='') }}" loading="lazy" decoding="async" />
+										{% if item.parsed_info and item.parsed_info.exif and item.parsed_info.exif.parsed %}
+											<span class="exif-wrapper">
+												{% if item.parsed_info.exif.focal %}
+												<span class="exif-item">
+													<svg class="exif-icon" aria-hidden="true"><use href="#icon-focal"></use></svg>
+													<span class="exif-text">{{ item.parsed_info.exif.focal }}</span>
+												</span>
+												{% endif %}
+												{% if item.parsed_info.exif.iso %}
+												<span class="exif-item">
+													<svg class="exif-icon" aria-hidden="true"><use href="#icon-iso"></use></svg>
+													<span class="exif-text">{{ item.parsed_info.exif.iso }}</span>
+												</span>
+												{% endif %}
+												{% if item.parsed_info.exif.shutter %}
+												<span class="exif-item">
+													<svg class="exif-icon" aria-hidden="true"><use href="#icon-shutter"></use></svg>
+													<span class="exif-text">{{ item.parsed_info.exif.shutter }}</span>
+												</span>
+												{% endif %}
+												{% if item.parsed_info.exif.aperture %}
+												<span class="exif-item">
+													<svg class="exif-icon" aria-hidden="true"><use href="#icon-aperture"></use></svg>
+													<span class="exif-text">{{ item.parsed_info.exif.aperture }}</span>
+												</span>
+												{% endif %}
+											</span>
+										{% endif %}
 									</a>
 								{% endif %}
 								{% if item.title %}
 									<h2>
-										{% if item.category == "album" %}
-											<img class="icon-album" src="http://s2.idinr.com/fdf.png"/>
+										{% if item.category == "gallery" %}
+											<svg class="icon-album" aria-hidden="true"><use href="#icon-album"></use></svg>
 										{% endif %}
-										{{item.title}}
+										{{ item.title }}
 									</h2>
 								{% endif %}
 								{% if item.description %}
-									<p>{{item.description}}</p>
+									<p>{{ item.description }}</p>
 								{% endif %}
-								
 							</article>
 							{% endfor %}
 						{% endif %}
 					</div>
 
-				<!-- Footer -->
-					<!-- <footer id="footer" class="panel">
-						<div class="inner split">
-							<div>
-								<section>
-									<h2>Magna feugiat sed adipiscing</h2>
-									<p>Nulla consequat, ex ut suscipit rutrum, mi dolor tincidunt erat, et scelerisque turpis ipsum eget quis orci mattis aliquet. Maecenas fringilla et ante at lorem et ipsum. Dolor nulla eu bibendum sapien. Donec non pharetra dui. Nulla consequat, ex ut suscipit rutrum, mi dolor tincidunt erat, et scelerisque turpis ipsum.</p>
-								</section>
-								<section>
-									<h2>Follow me on ...</h2>
-									<ul class="icons">
-										<li><a href="#" class="icon brands fa-twitter"><span class="label">Twitter</span></a></li>
-										<li><a href="#" class="icon brands fa-facebook-f"><span class="label">Facebook</span></a></li>
-										<li><a href="#" class="icon brands fa-instagram"><span class="label">Instagram</span></a></li>
-										<li><a href="#" class="icon brands fa-github"><span class="label">GitHub</span></a></li>
-										<li><a href="#" class="icon brands fa-dribbble"><span class="label">Dribbble</span></a></li>
-										<li><a href="#" class="icon brands fa-linkedin-in"><span class="label">LinkedIn</span></a></li>
-									</ul>
-								</section>
-								<p class="copyright">
-									&copy; Unttled. Design: <a href="http://html5up.net">HTML5 UP</a>.
-								</p>
-							</div>
-							<div>
-								<section>
-									<h2>Get in touch</h2>
-									<form method="post" action="#">
-										<div class="fields">
-											<div class="field half">
-												<input type="text" name="name" id="name" placeholder="Name" />
-											</div>
-											<div class="field half">
-												<input type="text" name="email" id="email" placeholder="Email" />
-											</div>
-											<div class="field">
-												<textarea name="message" id="message" rows="4" placeholder="Message"></textarea>
-											</div>
-										</div>
-										<ul class="actions">
-											<li><input type="submit" value="Send" class="primary" /></li>
-											<li><input type="reset" value="Reset" /></li>
-										</ul>
-									</form>
-								</section>
-							</div>
-						</div>
-					</footer> -->
-
 			</div>
 
 		<!-- Scripts -->
-			<script src="/assets/js/jquery.min.js"></script>
-			<script src="/assets/js/jquery.poptrox.min.js"></script>
-			<script src="/assets/js/browser.min.js"></script>
-			<script src="/assets/js/breakpoints.min.js"></script>
-			<script src="/assets/js/util.js"></script>
-			<script src="/assets/js/main.js"></script>
+			<script src="{{ base }}/assets/js/jquery.min.js"></script>
+			<script src="{{ base }}/assets/js/jquery.poptrox.min.js"></script>
+			<script src="{{ base }}/assets/js/browser.min.js"></script>
+			<script src="{{ base }}/assets/js/breakpoints.min.js"></script>
+			<script src="{{ base }}/assets/js/util.js"></script>
+			<script src="{{ base }}/assets/js/main.js"></script>
 
 	</body>
 </html>
