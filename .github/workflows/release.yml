@@ -1,0 +1,46 @@
+# tag 推送时构建 CLI 二进制并附到 GitHub Release，供 Homebrew formula 直接下载
+# 产物命名：blog-cli-<tag>-<target>.tar.gz（内含单个 blog-cli 可执行文件）
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-latest
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build
+        run: cargo build --release --locked --target "$TARGET"
+
+      - name: Package
+        run: |
+          VER="${GITHUB_REF_NAME}"
+          mkdir -p pkg
+          cp "target/${TARGET}/release/blog-cli" "pkg/blog-cli"
+          file "pkg/blog-cli"
+          tar -czf "blog-cli-${VER}-${TARGET}.tar.gz" -C pkg blog-cli
+          shasum -a 256 "blog-cli-${VER}-${TARGET}.tar.gz" > "blog-cli-${VER}-${TARGET}.tar.gz.sha256"
+          cat "blog-cli-${VER}-${TARGET}.tar.gz.sha256"
+
+      - name: Upload to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            blog-cli-*-${{ env.TARGET }}.tar.gz
+            blog-cli-*-${{ env.TARGET }}.tar.gz.sha256

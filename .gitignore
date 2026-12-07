@@ -2,3 +2,4 @@
 config.yml
 **/**/.DS_Store
 public
+.blog-cache
