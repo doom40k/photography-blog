@@ -1,4 +1,5 @@
 use crate::image::ExifInfo;
+use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -8,7 +9,21 @@ pub const PUBLIC_PATH: &str = "public";
 pub const IMAGE_PATH: &str = "image";
 pub const THUMBS_PATH: &str = "thumbs";
 pub const CACHE_DIR_PATH: &str = ".blog-cache/thumbs";
+pub const CACHE_IMAGES_PATH: &str = ".blog-cache/images";
 pub const DEFAULT_THUMB_WIDTH: u32 = 800;
+pub const DEFAULT_IMAGE_MAX_WIDTH: u32 = 2048;
+pub const DEFAULT_AVIF_IMAGE_QUALITY: u8 = 80;
+pub const DEFAULT_AVIF_THUMB_QUALITY: u8 = 70;
+pub const DEFAULT_JPEG_IMAGE_QUALITY: u8 = 86;
+pub const DEFAULT_JPEG_THUMB_QUALITY: u8 = 78;
+
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageOutputFormat {
+    #[default]
+    Avif,
+    Original,
+}
 
 const DEFAULT_CONFIG_CANDIDATES: &[&str] = &["config.json", "config.yml", "config.yaml"];
 const SUPPORTED_IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "gif", "webp"];
@@ -64,6 +79,14 @@ pub struct Gallery {
     pub site_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thumb_width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumb_quality: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_max_width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_quality: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_format: Option<ImageOutputFormat>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub analytics_baidu: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -340,6 +363,10 @@ fn scan_dir_recursive(
         base_url: None,
         site_url: None,
         thumb_width: None,
+        thumb_quality: None,
+        image_max_width: None,
+        image_quality: None,
+        image_format: None,
         analytics_baidu: None,
         slug: meta.slug,
         children: Some(children),

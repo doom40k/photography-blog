@@ -1,10 +1,17 @@
-use crate::config::{CACHE_DIR_PATH, IMAGE_PATH, THUMBS_PATH};
+use crate::config::{
+    ImageOutputFormat, CACHE_DIR_PATH, CACHE_IMAGES_PATH, IMAGE_PATH, THUMBS_PATH,
+};
 use exif::{self, Exif, In, Rational, Tag, Value};
-use image::{DynamicImage, ImageFormat};
+use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
+use image::imageops::FilterType;
+use image::{DynamicImage, ImageEncoder, ImageFormat};
+use ravif::{AlphaColorMode, Encoder as AvifEncoder, Img};
+use rgb::FromSlice;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::BufReader;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use urlencoding::encode;
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
@@ -33,6 +40,27 @@ pub struct ExifInfo {
     pub parsed: bool,
     #[serde(skip)]
     pub orientation: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct OptimizeOptions {
+    pub compress_images: bool,
+    pub generate_thumbs: bool,
+    pub format: ImageOutputFormat,
+    pub image_max_width: u32,
+    pub image_quality: u8,
+    pub thumb_width: u32,
+    pub thumb_quality: u8,
+    pub orientation: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct OptimizedImageResult {
+    pub display_rel: String,
+    pub thumb_rel: Option<String>,
+    pub src_bytes: u64,
+    pub display_bytes: u64,
+    pub thumb_bytes: u64,
 }
 
 fn rational_to_f64(r: Rational) -> Option<f64> {
@@ -223,7 +251,7 @@ pub fn is_remote_url(raw: &str) -> bool {
         || trimmed.starts_with("data:")
 }
 
-/// Normalize a local image reference (e.g. "a1.jpg", "/image/a1.jpg", "image/foo/c.jpg")
+/// Normalize a local image reference (e.g. "a1.jpg", "/image/a1.jpg", "./image/foo/c.jpg")
 /// into a safe relative path inside `image_root` using forward slashes.
 pub fn resolve_local_image_rel(raw: &str, image_root: &Path) -> Option<String> {
     if is_remote_url(raw) {
@@ -291,7 +319,7 @@ pub fn extract_file_name(pic_url: &str) -> String {
         .to_string()
 }
 
-pub fn supports_thumbnail(rel_path: &str) -> bool {
+pub fn supports_static_reencode(rel_path: &str) -> bool {
     matches!(
         Path::new(rel_path)
             .extension()
@@ -304,6 +332,15 @@ pub fn supports_thumbnail(rel_path: &str) -> bool {
 
 pub fn thumb_public_url(base_url: &str, rel_path: &str) -> String {
     encode_url_segments(base_url, THUMBS_PATH, rel_path)
+}
+
+fn replace_ext_avif(rel_path: &str) -> String {
+    let p = Path::new(rel_path);
+    let mut out = p.with_extension("avif");
+    if out == p {
+        out = PathBuf::from(format!("{}.avif", rel_path));
+    }
+    out.to_string_lossy().replace('\\', "/")
 }
 
 fn apply_orientation(img: DynamicImage, orientation: u32) -> DynamicImage {
@@ -330,10 +367,10 @@ fn cache_fingerprint(src: &Path) -> Option<String> {
     Some(format!("{}:{}", meta.len(), modified))
 }
 
-fn cache_meta_path(cache: &Path) -> std::path::PathBuf {
+fn cache_meta_path(cache: &Path) -> PathBuf {
     let mut os = cache.as_os_str().to_os_string();
     os.push(".meta");
-    std::path::PathBuf::from(os)
+    PathBuf::from(os)
 }
 
 fn is_cache_fresh(src: &Path, cache: &Path) -> bool {
@@ -351,103 +388,321 @@ fn is_cache_fresh(src: &Path, cache: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn save_image_by_ext(img: &DynamicImage, dest: &Path) -> Result<(), String> {
+fn copy_cached_to_dest(src: &Path, cache: &Path, dest: &Path) -> Option<u64> {
+    if !is_cache_fresh(src, cache) {
+        return None;
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).ok()?;
+    }
+    fs::copy(cache, dest).ok()
+}
+
+fn write_with_cache(src: &Path, cache: &Path, dest: &Path, bytes: &[u8]) -> Result<u64, String> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("创建目录 {} 失败: {}", parent.display(), e))?;
     }
-    let ext = dest
+    fs::write(dest, bytes).map_err(|e| format!("写入图片 {} 失败: {}", dest.display(), e))?;
+
+    if let Some(parent) = cache.parent() {
+        if fs::create_dir_all(parent).is_ok() && fs::write(cache, bytes).is_ok() {
+            if let Some(fp) = cache_fingerprint(src) {
+                let _ = fs::write(cache_meta_path(cache), fp);
+            }
+        }
+    }
+    Ok(bytes.len() as u64)
+}
+
+fn encode_avif_bytes(img: &DynamicImage, quality: u8, speed: u8) -> Result<Vec<u8>, String> {
+    let q = quality.clamp(1, 100) as f32;
+    let enc = AvifEncoder::new()
+        .with_quality(q)
+        .with_alpha_quality(q)
+        .with_speed(speed.clamp(1, 10))
+        .with_num_threads(Some(2))
+        .with_alpha_color_mode(AlphaColorMode::UnassociatedClean);
+
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let encoded = if img.color().has_alpha() {
+        let rgba = img.to_rgba8();
+        enc.encode_rgba(Img::new(rgba.as_raw().as_rgba(), w, h))
+            .map_err(|e| format!("AVIF 编码失败: {}", e))?
+    } else {
+        let rgb = img.to_rgb8();
+        enc.encode_rgb(Img::new(rgb.as_raw().as_rgb(), w, h))
+            .map_err(|e| format!("AVIF 编码失败: {}", e))?
+    };
+
+    Ok(encoded.avif_file)
+}
+
+fn encode_original_bytes(img: &DynamicImage, ext: &str, quality: u8) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    match ext {
+        "jpg" | "jpeg" => {
+            let rgb = img.to_rgb8();
+            let mut enc = JpegEncoder::new_with_quality(&mut buf, quality.clamp(1, 100));
+            enc.encode(
+                rgb.as_raw(),
+                rgb.width(),
+                rgb.height(),
+                image::ColorType::Rgb8,
+            )
+            .map_err(|e| format!("JPEG 编码失败: {}", e))?;
+        }
+        "png" => {
+            let enc = PngEncoder::new_with_quality(
+                &mut buf,
+                CompressionType::Best,
+                PngFilterType::Adaptive,
+            );
+            if img.color().has_alpha() {
+                let rgba = img.to_rgba8();
+                enc.write_image(
+                    rgba.as_raw(),
+                    rgba.width(),
+                    rgba.height(),
+                    image::ColorType::Rgba8,
+                )
+                .map_err(|e| format!("PNG 编码失败: {}", e))?;
+            } else {
+                let rgb = img.to_rgb8();
+                enc.write_image(
+                    rgb.as_raw(),
+                    rgb.width(),
+                    rgb.height(),
+                    image::ColorType::Rgb8,
+                )
+                .map_err(|e| format!("PNG 编码失败: {}", e))?;
+            }
+        }
+        "webp" => {
+            let mut cursor = std::io::Cursor::new(&mut buf);
+            if img.color().has_alpha() {
+                img.to_rgba8()
+                    .write_to(&mut cursor, ImageFormat::WebP)
+                    .map_err(|e| format!("WebP 编码失败: {}", e))?;
+            } else {
+                img.to_rgb8()
+                    .write_to(&mut cursor, ImageFormat::WebP)
+                    .map_err(|e| format!("WebP 编码失败: {}", e))?;
+            }
+        }
+        _ => {
+            let mut cursor = std::io::Cursor::new(&mut buf);
+            img.write_to(&mut cursor, ImageFormat::Jpeg)
+                .map_err(|e| format!("图片编码失败: {}", e))?;
+        }
+    }
+    Ok(buf)
+}
+
+fn encode_for_target(
+    img: &DynamicImage,
+    format: ImageOutputFormat,
+    orig_ext: &str,
+    quality: u8,
+    avif_speed: u8,
+) -> Result<Vec<u8>, String> {
+    match format {
+        ImageOutputFormat::Avif => encode_avif_bytes(img, quality, avif_speed),
+        ImageOutputFormat::Original => encode_original_bytes(img, orig_ext, quality),
+    }
+}
+
+/// Optimize a local image: generate compressed display image in `public/image/` (if enabled)
+/// and grid thumbnail in `public/thumbs/` (if enabled), using `.blog-cache/` for incremental builds.
+pub fn optimize_local_image(
+    image_root: &Path,
+    public_root: &Path,
+    rel_path: &str,
+    opts: &OptimizeOptions,
+) -> Result<OptimizedImageResult, String> {
+    let src_path = image_root.join(rel_path);
+    let src_bytes = fs::metadata(&src_path).map(|m| m.len()).unwrap_or(0);
+
+    // Animated GIFs or unsupported formats are copied directly without re-encoding.
+    if !supports_static_reencode(rel_path) {
+        if opts.compress_images {
+            let dest = public_root.join(IMAGE_PATH).join(rel_path);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("创建目录 {} 失败: {}", parent.display(), e))?;
+            }
+            fs::copy(&src_path, &dest)
+                .map_err(|e| format!("复制图片 {} 失败: {}", dest.display(), e))?;
+        }
+        return Ok(OptimizedImageResult {
+            display_rel: rel_path.to_string(),
+            thumb_rel: None,
+            src_bytes,
+            display_bytes: src_bytes,
+            thumb_bytes: 0,
+        });
+    }
+
+    let orig_ext = Path::new(rel_path)
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
 
-    match ext.as_str() {
-        "jpg" | "jpeg" => {
-            let rgb = img.to_rgb8();
-            rgb.save_with_format(dest, ImageFormat::Jpeg)
-                .map_err(|e| format!("保存缩略图 {} 失败: {}", dest.display(), e))
-        }
-        "png" => img
-            .save_with_format(dest, ImageFormat::Png)
-            .map_err(|e| format!("保存缩略图 {} 失败: {}", dest.display(), e)),
-        "webp" => {
-            if img.color().has_alpha() {
-                img.to_rgba8()
-                    .save_with_format(dest, ImageFormat::WebP)
-                    .map_err(|e| format!("保存缩略图 {} 失败: {}", dest.display(), e))
-            } else {
-                img.to_rgb8()
-                    .save_with_format(dest, ImageFormat::WebP)
-                    .map_err(|e| format!("保存缩略图 {} 失败: {}", dest.display(), e))
-            }
-        }
-        _ => img
-            .save(dest)
-            .map_err(|e| format!("保存缩略图 {} 失败: {}", dest.display(), e)),
-    }
-}
-
-/// Generate a thumbnail for `image_root/rel_path` into `public_root/thumbs/rel_path`,
-/// using `.blog-cache/thumbs/w{max_width}/rel_path` for incremental builds.
-pub fn ensure_thumbnail(
-    image_root: &Path,
-    public_root: &Path,
-    rel_path: &str,
-    max_width: u32,
-    orientation: u32,
-) -> Result<bool, String> {
-    if !supports_thumbnail(rel_path) {
-        return Ok(false);
-    }
-
-    let src_path = image_root.join(rel_path);
-    let dest_path = public_root.join(THUMBS_PATH).join(rel_path);
-    let cache_path = Path::new(CACHE_DIR_PATH)
-        .join(format!("w{}_o{}", max_width, orientation))
-        .join(rel_path);
-
-    if is_cache_fresh(&src_path, &cache_path) {
-        if let Some(parent) = dest_path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("创建目录 {} 失败: {}", parent.display(), e))?;
-        }
-        if fs::copy(&cache_path, &dest_path).is_ok() {
-            return Ok(true);
-        }
-    }
-
-    let img = image::open(&src_path)
-        .map_err(|e| format!("解码图片 {} 失败: {}", src_path.display(), e))?;
-    let oriented = apply_orientation(img, orientation);
-    let (w, h) = (oriented.width(), oriented.height());
-    let resized = if w > max_width || h > max_width {
-        oriented.thumbnail(max_width, max_width)
-    } else {
-        oriented
+    let out_rel = match opts.format {
+        ImageOutputFormat::Avif => replace_ext_avif(rel_path),
+        ImageOutputFormat::Original => rel_path.to_string(),
+    };
+    let fmt_tag = match opts.format {
+        ImageOutputFormat::Avif => "avif",
+        ImageOutputFormat::Original => "orig",
     };
 
-    if let Some(parent) = dest_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("创建目录 {} 失败: {}", parent.display(), e))?;
+    let display_rel = if opts.compress_images {
+        out_rel.clone()
+    } else {
+        rel_path.to_string()
+    };
+    let display_dest = public_root.join(IMAGE_PATH).join(&display_rel);
+    let display_cache = Path::new(CACHE_IMAGES_PATH)
+        .join(format!(
+            "{}_w{}_q{}_o{}",
+            fmt_tag, opts.image_max_width, opts.image_quality, opts.orientation
+        ))
+        .join(&display_rel);
+
+    let thumb_dest = public_root.join(THUMBS_PATH).join(&out_rel);
+    let thumb_cache = Path::new(CACHE_DIR_PATH)
+        .join(format!(
+            "{}_w{}_q{}_o{}",
+            fmt_tag, opts.thumb_width, opts.thumb_quality, opts.orientation
+        ))
+        .join(&out_rel);
+
+    let cached_display = if opts.compress_images {
+        copy_cached_to_dest(&src_path, &display_cache, &display_dest)
+    } else {
+        Some(src_bytes)
+    };
+    let cached_thumb = if opts.generate_thumbs {
+        copy_cached_to_dest(&src_path, &thumb_cache, &thumb_dest)
+    } else {
+        Some(0)
+    };
+
+    if let (Some(d_bytes), Some(t_bytes)) = (cached_display, cached_thumb) {
+        return Ok(OptimizedImageResult {
+            display_rel,
+            thumb_rel: if opts.generate_thumbs {
+                Some(out_rel)
+            } else {
+                None
+            },
+            src_bytes,
+            display_bytes: d_bytes,
+            thumb_bytes: t_bytes,
+        });
     }
 
-    if save_image_by_ext(&resized, &cache_path).is_ok() {
-        if let Some(fp) = cache_fingerprint(&src_path) {
-            let _ = fs::write(cache_meta_path(&cache_path), fp);
+    // Decode & orient source image once for both display and thumbnail outputs.
+    let decoded = image::open(&src_path)
+        .map_err(|e| format!("解码图片 {} 失败: {}", src_path.display(), e))?;
+    let oriented = apply_orientation(decoded, opts.orientation);
+
+    let mut display_bytes = src_bytes;
+    let display_base: DynamicImage;
+
+    if opts.compress_images {
+        let (w, h) = (oriented.width(), oriented.height());
+        let max_w = opts.image_max_width;
+        let was_resized = max_w > 0 && (w > max_w || h > max_w);
+        display_base = if was_resized {
+            oriented.resize(max_w, max_w, FilterType::Lanczos3)
+        } else {
+            oriented
+        };
+
+        if cached_display.is_none() {
+            let encoded = encode_for_target(
+                &display_base,
+                opts.format,
+                &orig_ext,
+                opts.image_quality,
+                6,
+            )?;
+            // Size guard: when keeping original format/size/orientation, never bloat the file.
+            if opts.format == ImageOutputFormat::Original
+                && !was_resized
+                && opts.orientation <= 1
+                && encoded.len() as u64 >= src_bytes
+            {
+                let raw = fs::read(&src_path)
+                    .map_err(|e| format!("读取原图 {} 失败: {}", src_path.display(), e))?;
+                display_bytes = write_with_cache(&src_path, &display_cache, &display_dest, &raw)?;
+            } else {
+                display_bytes =
+                    write_with_cache(&src_path, &display_cache, &display_dest, &encoded)?;
+            }
+        } else if let Some(b) = cached_display {
+            display_bytes = b;
         }
-        if fs::copy(&cache_path, &dest_path).is_ok() {
-            return Ok(true);
+    } else {
+        display_base = oriented;
+    }
+
+    let mut thumb_bytes = 0u64;
+    if opts.generate_thumbs {
+        if let Some(b) = cached_thumb {
+            thumb_bytes = b;
+        } else {
+            let (dw, dh) = (display_base.width(), display_base.height());
+            let thumb_img = if dw > opts.thumb_width || dh > opts.thumb_width {
+                display_base.resize(opts.thumb_width, opts.thumb_width, FilterType::Lanczos3)
+            } else {
+                display_base
+            };
+            let encoded_thumb = encode_for_target(
+                &thumb_img,
+                opts.format,
+                &orig_ext,
+                opts.thumb_quality,
+                7,
+            )?;
+            thumb_bytes =
+                write_with_cache(&src_path, &thumb_cache, &thumb_dest, &encoded_thumb)?;
         }
     }
 
-    save_image_by_ext(&resized, &dest_path)?;
-    Ok(true)
+    Ok(OptimizedImageResult {
+        display_rel,
+        thumb_rel: if opts.generate_thumbs {
+            Some(out_rel)
+        } else {
+            None
+        },
+        src_bytes,
+        display_bytes,
+        thumb_bytes,
+    })
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= MB {
+        format!("{:.2} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{} B", bytes)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn test_dms_to_decimal_and_zero_denom_guard() {
@@ -473,32 +728,39 @@ mod tests {
 
     #[test]
     fn test_resolve_local_image_rel() {
-        let root = Path::new("image");
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("blog_cli_rel_test_{}", nonce));
+        let root = base.join("image");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("sample.jpg"), b"img").unwrap();
+        fs::write(root.join("sub/c.jpg"), b"img").unwrap();
+
         assert_eq!(
-            resolve_local_image_rel("a1.jpg", root).as_deref(),
-            Some("a1.jpg")
+            resolve_local_image_rel("sample.jpg", &root).as_deref(),
+            Some("sample.jpg")
         );
         assert_eq!(
-            resolve_local_image_rel("/image/a1.jpg", root).as_deref(),
-            Some("a1.jpg")
+            resolve_local_image_rel("/image/sample.jpg", &root).as_deref(),
+            Some("sample.jpg")
         );
         assert_eq!(
-            resolve_local_image_rel("image/foo/c.jpg", root).as_deref(),
-            Some("foo/c.jpg")
+            resolve_local_image_rel("./sample.jpg", &root).as_deref(),
+            Some("sample.jpg")
         );
         assert_eq!(
-            resolve_local_image_rel("./a1.jpg", root).as_deref(),
-            Some("a1.jpg")
+            resolve_local_image_rel("./image/sub/c.jpg", &root).as_deref(),
+            Some("sub/c.jpg")
         );
+        assert_eq!(resolve_local_image_rel("../Cargo.toml", &root), None);
         assert_eq!(
-            resolve_local_image_rel("./image/foo/c.jpg", root).as_deref(),
-            Some("foo/c.jpg")
-        );
-        assert_eq!(resolve_local_image_rel("../Cargo.toml", root), None);
-        assert_eq!(
-            resolve_local_image_rel("https://example.com/a.jpg", root),
+            resolve_local_image_rel("https://example.com/a.jpg", &root),
             None
         );
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -515,5 +777,53 @@ mod tests {
         assert_eq!(ex.aperture.as_deref(), Some("f/1.6"));
         assert_eq!(ex.shutter.as_deref(), Some("1/1339s"));
         assert_eq!(ex.iso.as_deref(), Some("50"));
+    }
+
+    #[test]
+    fn test_optimize_local_image_avif_and_original_modes() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("blog_cli_opt_test_{}", nonce));
+        let img_root = base.join("image");
+        let pub_root = base.join("public");
+        fs::create_dir_all(&img_root).unwrap();
+
+        // Create a deterministic 64x64 test PNG image
+        let mut img = image::RgbImage::new(64, 64);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            *px = image::Rgb([(x * 4) as u8, (y * 4) as u8, ((x + y) * 2) as u8]);
+        }
+        let src_file = img_root.join("sample.png");
+        img.save(&src_file).unwrap();
+
+        let avif_opts = OptimizeOptions {
+            compress_images: true,
+            generate_thumbs: true,
+            format: ImageOutputFormat::Avif,
+            image_max_width: 2048,
+            image_quality: 80,
+            thumb_width: 32,
+            thumb_quality: 70,
+            orientation: 1,
+        };
+        let res = optimize_local_image(&img_root, &pub_root, "sample.png", &avif_opts).unwrap();
+        assert_eq!(res.display_rel, "sample.avif");
+        assert_eq!(res.thumb_rel.as_deref(), Some("sample.avif"));
+        assert!(pub_root.join("image/sample.avif").is_file());
+        assert!(pub_root.join("thumbs/sample.avif").is_file());
+
+        let orig_opts = OptimizeOptions {
+            format: ImageOutputFormat::Original,
+            ..avif_opts
+        };
+        let res_orig =
+            optimize_local_image(&img_root, &pub_root, "sample.png", &orig_opts).unwrap();
+        assert_eq!(res_orig.display_rel, "sample.png");
+        assert!(pub_root.join("image/sample.png").is_file());
+        assert!(pub_root.join("thumbs/sample.png").is_file());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "blog-cli"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -17,3 +17,5 @@ walkdir = "2.3.3"
 rayon = "1.10.0"
 clap = { version = "4.5.3", features = ["derive"] }
 image = { version = "0.24.9", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+ravif = { version = "0.11.11", default-features = false, features = ["threading"] }
+rgb = "0.8"

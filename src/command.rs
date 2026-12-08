@@ -71,11 +71,12 @@ pub fn prepare_public_dir(public_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Copy template static assets (or built-in fallback), favicon, and local images into `public_root`.
+/// Copy template static assets (or built-in fallback), favicon, and (when raw copy is requested) local images into `public_root`.
 pub fn copy_static_assets(
     template_dir: Option<&Path>,
     image_root: &Path,
     public_root: &Path,
+    copy_raw_images: bool,
 ) -> Result<(), String> {
     if let Some(tpl_dir) = template_dir {
         let assets_src = tpl_dir.join("assets");
@@ -97,7 +98,7 @@ pub fn copy_static_assets(
         builtin_template::write_builtin_assets(public_root)?;
     }
 
-    if image_root.is_dir() {
+    if copy_raw_images && image_root.is_dir() {
         copy_dir_all(image_root, &public_root.join(IMAGE_PATH), true)?;
     }
 

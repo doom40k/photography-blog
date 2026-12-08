@@ -18,6 +18,7 @@ fn content_type_for(path: &Path) -> &'static str {
         Some("json") => "application/json; charset=utf-8",
         Some("xml") => "application/xml; charset=utf-8",
         Some("svg") => "image/svg+xml",
+        Some("avif") => "image/avif",
         Some("png") => "image/png",
         Some("jpg") | Some("jpeg") => "image/jpeg",
         Some("webp") => "image/webp",

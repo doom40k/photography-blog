@@ -38,9 +38,9 @@ brew upgrade blog-cli
 ## 核心特性
 
 - **零配置开箱即用**：直接扫描 `image/` 目录层级生成多级相册，无需手写冗长配置
-- **自动缩略图与方向矫正**：构建期并行生成网格缩略图（默认最大边 `800px`），按 EXIF Orientation 自动纠正竖拍旋转；点击灯箱查看原图
-- **EXIF 拍摄参数展示**：本地照片自动读取焦距（`focal`）、`ISO`、快门（`shutter`）、光圈（`aperture`）；也支持七牛云 CDN `?exif` 或手动覆盖
-- **增量缓存，秒级重建**：缩略图结果缓存于 `.blog-cache/`，未修改的图片跳过重复压缩
+- **双层极限图片压缩**：默认将本地静态照片编码为高画质 **AVIF**（缩略图 `800px` + 展示大图 `2048px`），可在肉眼几乎无损的情况下把 20MB 级相机直出压缩到百 KB 级别，大幅加快网页加载速度；也支持 `--image-format original` 保留原格式极限压缩
+- **EXIF 方向矫正与拍摄参数**：本地照片自动读取焦距（`focal`）、`ISO`、快门（`shutter`）、光圈（`aperture`）并在压缩前按 EXIF Orientation 自动纠正竖拍旋转；也支持七牛云 CDN `?exif` 或手动覆盖
+- **增量缓存，秒级重建**：压缩大图与缩略图均缓存于 `.blog-cache/`，未修改的图片跳过重复编码
 - **内置本地预览服务器**：`blog-cli serve --build --open` 一条命令完成构建、启动服务与浏览器打开
 - **灵活部署**：支持 `JSON` / `YAML` 配置、子路径 `base_url`（适配 GitHub Pages）以及 `sitemap.xml` 自动生成
 
@@ -95,8 +95,8 @@ blog-cli serve --build --open
 
 | 命令 | 说明 | 常用选项 |
 | :--- | :--- | :--- |
-| `blog-cli build` | 构建静态站点到 `public/` | `-c/--config <路径>`、`-o/--output <目录>`、`-i/--image-dir <目录>`、`-t/--template-dir <目录>`、`--no-thumbs` |
-| `blog-cli serve` | 启动本地静态预览服务器 | `-d/--dir <目录>`（默认 `public`）、`-p/--port <端口>`（默认 `8080`）、`-b/--build`、`-o/--open` |
+| `blog-cli build` | 构建静态站点到 `public/` | `-c/--config <路径>`、`-o/--output <目录>`、`-i/--image-dir <目录>`、`-t/--template-dir <目录>`、`--image-format <avif\|original>`、`--image-quality <1-100>`、`--image-max-width <像素>`、`--no-thumbs`、`--no-compress` |
+| `blog-cli serve` | 启动本地静态预览服务器 | `-d/--dir <目录>`（默认 `public`）、`-p/--port <端口>`（默认 `8080`）、`-b/--build`、`-o/--open`、`--image-format`、`--no-compress` |
 | `blog-cli scan` | 扫描 `image/` 并导出配置文件 | `-i/--image-dir <目录>`、`-o/--output <文件>`（默认 `config.json`）、`-t/--title <标题>`、`--force` |
 | `blog-cli init` | 初始化示例 `config.json` 与 `image/` | `-o/--output <文件>`、`-t/--title <标题>`、`--with-template`、`--force` |
 
@@ -174,7 +174,11 @@ blog-cli build --help
 | `extra` | 否 | 继承父级 | CDN 图床 EXIF 接口配置（见下文） |
 | `base_url` | 否 | `""` | 子路径部署前缀（仅根节点配置，例如 `"/photo"`） |
 | `site_url` | 否 | - | 站点完整域名（例如 `"https://example.com"`），配置后自动生成 `public/sitemap.xml` |
-| `thumb_width` | 否 | `800` | 缩略图最长边像素（可被子相册覆盖） |
+| `thumb_width` | 否 | `800` | 网格缩略图最长边像素（可被子相册覆盖） |
+| `thumb_quality` | 否 | AVIF `70` / JPEG `80` | 网格缩略图压缩质量（`1-100`，仅根节点生效） |
+| `image_format` | 否 | `"avif"` | 压缩输出格式：`"avif"`（压缩率最高）或 `"original"`（保留 `.jpg`/`.png` 等原扩展名） |
+| `image_max_width` | 否 | `2048` | 灯箱大图最长边像素上限（设为 `0` 则保留原始分辨率） |
+| `image_quality` | 否 | AVIF `80` / JPEG `86` | 灯箱大图压缩质量（`1-100`） |
 | `author` | 否 | 继承父级 | 作者名（供自定义模板使用） |
 | `analytics_baidu` | 否 | - | 可选百度统计 ID（不填则不注入统计脚本） |
 
@@ -307,7 +311,7 @@ blog-cli build --help
 ### 3. 上线前检查
 
 - 配置 `"site_url": "https://你的域名"` 可自动生成 `public/sitemap.xml`；
-- 本地照片较多时建议保持默认缩略图生成（勿加 `--no-thumbs`），网格列表仅加载几十 KB 的 `thumbs/`，可显著降低服务器带宽占用；
+- 默认启用 **AVIF 双层压缩**（网格缩略图 `800px` + 灯箱大图 `2048px`），若需兼容极老旧浏览器可传 `--image-format original` 保留 JPEG/PNG 格式压缩；若需提供未压缩原图下载可加 `--no-compress`；
 - 若线上开启 HTTPS，外链图片（如七牛云）地址也请使用 `https://`，避免浏览器混合内容拦截。
 
 ---

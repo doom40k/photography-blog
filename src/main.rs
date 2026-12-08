@@ -36,9 +36,21 @@ enum Commands {
         /// 模板目录（默认自动检测 ./template，不存在时使用内置默认主题）
         #[arg(short, long)]
         template_dir: Option<PathBuf>,
-        /// 跳过缩略图生成，直接使用原图
+        /// 跳过缩略图生成，直接使用原图/大图
         #[arg(long)]
         no_thumbs: bool,
+        /// 跳过展示大图压缩，直接复制原图
+        #[arg(long)]
+        no_compress: bool,
+        /// 输出图片压缩格式（avif 压缩率最高，original 保留原扩展名并做压缩）
+        #[arg(long, value_enum)]
+        image_format: Option<config::ImageOutputFormat>,
+        /// 大图压缩质量（1-100，AVIF 默认 80，Original 默认 86）
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=100))]
+        image_quality: Option<u8>,
+        /// 大图最长边像素上限（默认 2048，设为 0 则保留原始分辨率）
+        #[arg(long)]
+        image_max_width: Option<u32>,
     },
     /// 初始化示例配置文件与 image 目录
     Init {
@@ -84,6 +96,12 @@ enum Commands {
         /// 自动在默认浏览器中打开预览地址
         #[arg(short, long)]
         open: bool,
+        /// 跳过展示大图压缩（仅在构建时生效）
+        #[arg(long)]
+        no_compress: bool,
+        /// 输出图片压缩格式（仅在构建时生效）
+        #[arg(long, value_enum)]
+        image_format: Option<config::ImageOutputFormat>,
     },
 }
 
@@ -104,33 +122,67 @@ fn resolve_template_dir(explicit: Option<&Path>) -> Result<Option<PathBuf>, Stri
     }
 }
 
-fn run_build(
-    config_path: Option<&Path>,
-    output_dir: &Path,
-    image_dir: &Path,
-    template_dir: Option<&Path>,
+struct BuildArgs<'a> {
+    config_path: Option<&'a Path>,
+    output_dir: &'a Path,
+    image_dir: &'a Path,
+    template_dir: Option<&'a Path>,
     no_thumbs: bool,
-) -> Result<(), String> {
-    let resolved_tpl = resolve_template_dir(template_dir)?;
+    no_compress: bool,
+    image_format: Option<config::ImageOutputFormat>,
+    image_quality: Option<u8>,
+    image_max_width: Option<u32>,
+}
+
+fn run_build(args: BuildArgs<'_>) -> Result<(), String> {
+    let resolved_tpl = resolve_template_dir(args.template_dir)?;
 
     let start = Instant::now();
-    let mut gallery = config::read_config_from_path(config_path, image_dir)?;
+    let mut gallery = config::read_config_from_path(args.config_path, args.image_dir)?;
 
-    command::prepare_public_dir(output_dir)?;
+    command::prepare_public_dir(args.output_dir)?;
 
     let opts = parser::ParseOptions {
-        image_root: image_dir.to_path_buf(),
-        public_root: output_dir.to_path_buf(),
-        generate_thumbs: !no_thumbs,
+        image_root: args.image_dir.to_path_buf(),
+        public_root: args.output_dir.to_path_buf(),
+        compress_images: !args.no_compress,
+        generate_thumbs: !args.no_thumbs,
+        image_format: args.image_format,
+        image_max_width: args.image_max_width,
+        image_quality: args.image_quality,
     };
-    parser::parse_gallery(&mut gallery, &opts);
+    let summary = parser::parse_gallery(&mut gallery, &opts);
 
-    let mut renderer = render::Renderer::init(resolved_tpl.as_deref(), output_dir.to_path_buf())?;
+    let mut renderer =
+        render::Renderer::init(resolved_tpl.as_deref(), args.output_dir.to_path_buf())?;
     renderer.collect_galleries(&gallery);
     let page_count = renderer.render_all()?;
     let has_sitemap = renderer.render_sitemap(&gallery)?;
 
-    command::copy_static_assets(resolved_tpl.as_deref(), image_dir, output_dir)?;
+    command::copy_static_assets(
+        resolved_tpl.as_deref(),
+        args.image_dir,
+        args.output_dir,
+        args.no_compress,
+    )?;
+
+    if summary.image_count > 0 && summary.total_src_bytes > 0 {
+        let total_out = summary.total_display_bytes + summary.total_thumb_bytes;
+        let saved_pct = if summary.total_src_bytes > summary.total_display_bytes {
+            (1.0 - (summary.total_display_bytes as f64 / summary.total_src_bytes as f64)) * 100.0
+        } else {
+            0.0
+        };
+        println!(
+            "📦 图片优化 ({} 张): 原图 {} -> 大图 {} + 缩略图 {}（大图体积减少 {:.1}%，总输出 {}）",
+            summary.image_count,
+            image::format_bytes(summary.total_src_bytes),
+            image::format_bytes(summary.total_display_bytes),
+            image::format_bytes(summary.total_thumb_bytes),
+            saved_pct,
+            image::format_bytes(total_out),
+        );
+    }
 
     let elapsed = start.elapsed().as_secs_f32();
     println!(
@@ -139,7 +191,7 @@ fn run_build(
         page_count,
         if has_sitemap { " + sitemap.xml" } else { "" },
         elapsed,
-        output_dir.display()
+        args.output_dir.display()
     );
     Ok(())
 }
@@ -206,6 +258,10 @@ fn starter_gallery(title: &str) -> config::Gallery {
         base_url: None,
         site_url: None,
         thumb_width: Some(config::DEFAULT_THUMB_WIDTH),
+        thumb_quality: None,
+        image_max_width: Some(config::DEFAULT_IMAGE_MAX_WIDTH),
+        image_quality: None,
+        image_format: None,
         analytics_baidu: None,
         slug: None,
         children: None,
@@ -255,15 +311,26 @@ fn open_browser(url: &str) {
     }
 }
 
-fn run_serve(dir: &Path, port: u16, build: bool, open: bool) -> Result<(), String> {
+fn run_serve(
+    dir: &Path,
+    port: u16,
+    build: bool,
+    open: bool,
+    no_compress: bool,
+    image_format: Option<config::ImageOutputFormat>,
+) -> Result<(), String> {
     if build || !dir.exists() {
-        run_build(
-            None,
-            dir,
-            Path::new(config::IMAGE_PATH),
-            None,
-            false,
-        )?;
+        run_build(BuildArgs {
+            config_path: None,
+            output_dir: dir,
+            image_dir: Path::new(config::IMAGE_PATH),
+            template_dir: None,
+            no_thumbs: false,
+            no_compress,
+            image_format,
+            image_quality: None,
+            image_max_width: None,
+        })?;
     }
     if open {
         open_browser(&format!("http://127.0.0.1:{}", port));
@@ -274,26 +341,38 @@ fn run_serve(dir: &Path, port: u16, build: bool, open: bool) -> Result<(), Strin
 fn main() {
     let cli = Cli::parse();
     let result = match cli.command {
-        None => run_build(
-            None,
-            Path::new(config::PUBLIC_PATH),
-            Path::new(config::IMAGE_PATH),
-            None,
-            false,
-        ),
+        None => run_build(BuildArgs {
+            config_path: None,
+            output_dir: Path::new(config::PUBLIC_PATH),
+            image_dir: Path::new(config::IMAGE_PATH),
+            template_dir: None,
+            no_thumbs: false,
+            no_compress: false,
+            image_format: None,
+            image_quality: None,
+            image_max_width: None,
+        }),
         Some(Commands::Build {
             config,
             output,
             image_dir,
             template_dir,
             no_thumbs,
-        }) => run_build(
-            config.as_deref(),
-            &output,
-            &image_dir,
-            template_dir.as_deref(),
+            no_compress,
+            image_format,
+            image_quality,
+            image_max_width,
+        }) => run_build(BuildArgs {
+            config_path: config.as_deref(),
+            output_dir: &output,
+            image_dir: &image_dir,
+            template_dir: template_dir.as_deref(),
             no_thumbs,
-        ),
+            no_compress,
+            image_format,
+            image_quality,
+            image_max_width,
+        }),
         Some(Commands::Init {
             output,
             title,
@@ -311,7 +390,9 @@ fn main() {
             port,
             build,
             open,
-        }) => run_serve(&dir, port, build, open),
+            no_compress,
+            image_format,
+        }) => run_serve(&dir, port, build, open, no_compress, image_format),
     };
 
     if let Err(err) = result {

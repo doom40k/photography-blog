@@ -1,9 +1,11 @@
 use crate::config::{
-    Breadcrumb, ContentType, Extra, Gallery, IMAGE, IMAGE_PATH, DEFAULT_THUMB_WIDTH,
+    Breadcrumb, ContentType, Extra, Gallery, ImageOutputFormat, DEFAULT_AVIF_IMAGE_QUALITY,
+    DEFAULT_AVIF_THUMB_QUALITY, DEFAULT_IMAGE_MAX_WIDTH, DEFAULT_JPEG_IMAGE_QUALITY,
+    DEFAULT_JPEG_THUMB_QUALITY, DEFAULT_THUMB_WIDTH, IMAGE, IMAGE_PATH,
 };
 use crate::image::{
-    encode_url_segments, ensure_thumbnail, get_exif_from_image, is_remote_url, merge_exif,
-    resolve_local_image_rel, supports_thumbnail, thumb_public_url, ExifInfo,
+    encode_url_segments, get_exif_from_image, is_remote_url, merge_exif, optimize_local_image,
+    resolve_local_image_rel, thumb_public_url, ExifInfo, OptimizeOptions, OptimizedImageResult,
 };
 use colored::*;
 use rayon::prelude::*;
@@ -15,7 +17,11 @@ use urlencoding::encode;
 pub struct ParseOptions {
     pub image_root: std::path::PathBuf,
     pub public_root: std::path::PathBuf,
+    pub compress_images: bool,
     pub generate_thumbs: bool,
+    pub image_format: Option<ImageOutputFormat>,
+    pub image_max_width: Option<u32>,
+    pub image_quality: Option<u8>,
 }
 
 impl Default for ParseOptions {
@@ -23,9 +29,21 @@ impl Default for ParseOptions {
         Self {
             image_root: Path::new(IMAGE_PATH).to_path_buf(),
             public_root: Path::new(crate::config::PUBLIC_PATH).to_path_buf(),
+            compress_images: true,
             generate_thumbs: true,
+            image_format: None,
+            image_max_width: None,
+            image_quality: None,
         }
     }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CompressionSummary {
+    pub image_count: usize,
+    pub total_src_bytes: u64,
+    pub total_display_bytes: u64,
+    pub total_thumb_bytes: u64,
 }
 
 pub fn normalize_base_url(raw: Option<&str>) -> String {
@@ -211,20 +229,28 @@ fn prepare_tree(
     }
 }
 
+struct ProcessedImage {
+    exif: ExifInfo,
+    optimized: Option<OptimizedImageResult>,
+}
+
 /// Pass 3: populate resolved URLs, thumbnail URLs, and merged EXIF info across the tree.
 fn apply_processed_images(
     gallery: &mut Gallery,
     image_root: &Path,
     base_url: &str,
-    processed: &HashMap<String, (ExifInfo, bool)>,
+    processed: &HashMap<String, ProcessedImage>,
 ) {
     if let Some(cover_raw) = &gallery.cover {
         if let Some(rel) = resolve_local_image_rel(cover_raw, image_root) {
-            let public_cover = encode_url_segments(base_url, IMAGE_PATH, &rel);
-            let thumb_cover = match processed.get(&rel) {
-                Some((_, true)) => thumb_public_url(base_url, &rel),
-                _ => public_cover.clone(),
+            let (display_rel, thumb_rel) = match processed.get(&rel).and_then(|p| p.optimized.as_ref()) {
+                Some(opt) => (opt.display_rel.as_str(), opt.thumb_rel.as_deref()),
+                None => (rel.as_str(), None),
             };
+            let public_cover = encode_url_segments(base_url, IMAGE_PATH, display_rel);
+            let thumb_cover = thumb_rel
+                .map(|t| thumb_public_url(base_url, t))
+                .unwrap_or_else(|| public_cover.clone());
             gallery.cover = Some(public_cover);
             gallery.cover_thumb = Some(thumb_cover);
         } else {
@@ -241,17 +267,22 @@ fn apply_processed_images(
                 ContentType::Photo(photo) => {
                     let raw_url = photo.url.clone();
                     if let Some(rel) = resolve_local_image_rel(&raw_url, image_root) {
-                        let public_url = encode_url_segments(base_url, IMAGE_PATH, &rel);
-                        let (auto_exif, has_thumb) = processed
-                            .get(&rel)
-                            .cloned()
-                            .unwrap_or_else(|| (ExifInfo::default(), false));
-                        let merged = merge_exif(Some(auto_exif), photo.exif.clone());
-                        let thumb_url = if has_thumb {
-                            thumb_public_url(base_url, &rel)
-                        } else {
-                            public_url.clone()
+                        let (auto_exif, display_rel, thumb_rel) = match processed.get(&rel) {
+                            Some(p) => (
+                                p.exif.clone(),
+                                p.optimized
+                                    .as_ref()
+                                    .map(|o| o.display_rel.as_str())
+                                    .unwrap_or(rel.as_str()),
+                                p.optimized.as_ref().and_then(|o| o.thumb_rel.as_deref()),
+                            ),
+                            None => (ExifInfo::default(), rel.as_str(), None),
                         };
+                        let public_url = encode_url_segments(base_url, IMAGE_PATH, display_rel);
+                        let thumb_url = thumb_rel
+                            .map(|t| thumb_public_url(base_url, t))
+                            .unwrap_or_else(|| public_url.clone());
+                        let merged = merge_exif(Some(auto_exif), photo.exif.clone());
                         let title = photo
                             .title
                             .clone()
@@ -282,10 +313,29 @@ fn apply_processed_images(
     }
 }
 
-/// Parse gallery tree, extract EXIF in parallel, and optionally generate thumbnails.
-pub fn parse_gallery(gallery: &mut Gallery, opts: &ParseOptions) {
+/// Parse gallery tree, extract EXIF in parallel, compress display images, and generate thumbnails.
+pub fn parse_gallery(gallery: &mut Gallery, opts: &ParseOptions) -> CompressionSummary {
     let base_url = normalize_base_url(gallery.base_url.as_deref());
     let thumb_width = gallery.thumb_width.unwrap_or(DEFAULT_THUMB_WIDTH);
+    let format = opts
+        .image_format
+        .or(gallery.image_format)
+        .unwrap_or_default();
+    let image_max_width = opts
+        .image_max_width
+        .or(gallery.image_max_width)
+        .unwrap_or(DEFAULT_IMAGE_MAX_WIDTH);
+    let image_quality = opts
+        .image_quality
+        .or(gallery.image_quality)
+        .unwrap_or(match format {
+            ImageOutputFormat::Avif => DEFAULT_AVIF_IMAGE_QUALITY,
+            ImageOutputFormat::Original => DEFAULT_JPEG_IMAGE_QUALITY,
+        });
+    let thumb_quality = gallery.thumb_quality.unwrap_or(match format {
+        ImageOutputFormat::Avif => DEFAULT_AVIF_THUMB_QUALITY,
+        ImageOutputFormat::Original => DEFAULT_JPEG_THUMB_QUALITY,
+    });
 
     let inherited = InheritedContext {
         base_url: base_url.clone(),
@@ -322,33 +372,48 @@ pub fn parse_gallery(gallery: &mut Gallery, opts: &ParseOptions) {
     }
 
     let image_list: Vec<(String, u32)> = local_images.into_iter().collect();
-    let processed: HashMap<String, (ExifInfo, bool)> = image_list
+    let processed: HashMap<String, ProcessedImage> = image_list
         .par_iter()
-        .map(|(rel, width)| {
+        .map(|(rel, tw)| {
             let src_path = opts.image_root.join(rel);
             let exif = get_exif_from_image(&src_path);
-            let has_thumb = if opts.generate_thumbs && supports_thumbnail(rel) {
-                match ensure_thumbnail(
-                    &opts.image_root,
-                    &opts.public_root,
-                    rel,
-                    *width,
-                    exif.orientation,
-                ) {
-                    Ok(created) => created,
+            let optimized = if opts.compress_images || opts.generate_thumbs {
+                let opt_cfg = OptimizeOptions {
+                    compress_images: opts.compress_images,
+                    generate_thumbs: opts.generate_thumbs,
+                    format,
+                    image_max_width,
+                    image_quality,
+                    thumb_width: *tw,
+                    thumb_quality,
+                    orientation: exif.orientation,
+                };
+                match optimize_local_image(&opts.image_root, &opts.public_root, rel, &opt_cfg) {
+                    Ok(res) => Some(res),
                     Err(err) => {
-                        eprintln!("⚠️  生成缩略图失败 ({}): {}", rel, err);
-                        false
+                        eprintln!("⚠️  图片优化失败 ({}): {}", rel, err);
+                        None
                     }
                 }
             } else {
-                false
+                None
             };
-            (rel.clone(), (exif, has_thumb))
+            (rel.clone(), ProcessedImage { exif, optimized })
         })
         .collect();
 
+    let mut summary = CompressionSummary::default();
+    for item in processed.values() {
+        if let Some(opt) = &item.optimized {
+            summary.image_count += 1;
+            summary.total_src_bytes += opt.src_bytes;
+            summary.total_display_bytes += opt.display_bytes;
+            summary.total_thumb_bytes += opt.thumb_bytes;
+        }
+    }
+
     apply_processed_images(gallery, &opts.image_root, &base_url, &processed);
+    summary
 }
 
 #[cfg(test)]
@@ -356,63 +421,21 @@ mod tests {
     use super::*;
     use crate::config::{Gallery, Photo};
 
-    #[test]
-    fn test_paths_and_breadcrumbs_without_slash_encoding() {
-        let mut root = Gallery {
-            title: "索尼大法".to_string(),
+    fn make_empty_gallery(title: &str) -> Gallery {
+        Gallery {
+            title: title.to_string(),
             description: None,
             author: None,
             base_url: None,
             site_url: None,
             thumb_width: None,
+            thumb_quality: None,
+            image_max_width: None,
+            image_quality: None,
+            image_format: None,
             analytics_baidu: None,
             slug: None,
-            children: Some(vec![ContentType::Gallery(Gallery {
-                title: "album1".to_string(),
-                description: None,
-                author: None,
-                base_url: None,
-                site_url: None,
-                thumb_width: None,
-                analytics_baidu: None,
-                slug: None,
-                children: Some(vec![ContentType::Gallery(Gallery {
-                    title: "中文 相册".to_string(),
-                    description: None,
-                    author: None,
-                    base_url: None,
-                    site_url: None,
-                    thumb_width: None,
-                    analytics_baidu: None,
-                    slug: None,
-                    children: Some(vec![ContentType::Photo(Photo {
-                        title: Some("p1".to_string()),
-                        description: None,
-                        url: "https://example.com/1.jpg".to_string(),
-                        thumb_url: None,
-                        category: "photo".to_string(),
-                        exif: None,
-                        extra: None,
-                        parsed_info: None,
-                    })]),
-                    path: None,
-                    output_dir: None,
-                    breadcrumbs: None,
-                    category: "gallery".to_string(),
-                    extra: None,
-                    about: None,
-                    cover: None,
-                    cover_thumb: None,
-                })]),
-                path: None,
-                output_dir: None,
-                breadcrumbs: None,
-                category: "gallery".to_string(),
-                extra: None,
-                about: None,
-                cover: None,
-                cover_thumb: None,
-            })]),
+            children: Some(vec![]),
             path: None,
             output_dir: None,
             breadcrumbs: None,
@@ -421,9 +444,31 @@ mod tests {
             about: None,
             cover: None,
             cover_thumb: None,
-        };
+        }
+    }
+
+    #[test]
+    fn test_paths_and_breadcrumbs_without_slash_encoding() {
+        let mut child2 = make_empty_gallery("中文 相册");
+        child2.children = Some(vec![ContentType::Photo(Photo {
+            title: Some("p1".to_string()),
+            description: None,
+            url: "https://example.com/1.jpg".to_string(),
+            thumb_url: None,
+            category: "photo".to_string(),
+            exif: None,
+            extra: None,
+            parsed_info: None,
+        })]);
+
+        let mut child1 = make_empty_gallery("album1");
+        child1.children = Some(vec![ContentType::Gallery(child2)]);
+
+        let mut root = make_empty_gallery("索尼大法");
+        root.children = Some(vec![ContentType::Gallery(child1)]);
 
         let opts = ParseOptions {
+            compress_images: false,
             generate_thumbs: false,
             ..Default::default()
         };
@@ -463,45 +508,12 @@ mod tests {
 
     #[test]
     fn test_base_url_prefixing() {
-        let mut root = Gallery {
-            title: "Blog".to_string(),
-            description: None,
-            author: None,
-            base_url: Some("/photo/".to_string()),
-            site_url: None,
-            thumb_width: None,
-            analytics_baidu: None,
-            slug: None,
-            children: Some(vec![ContentType::Gallery(Gallery {
-                title: "sub".to_string(),
-                description: None,
-                author: None,
-                base_url: None,
-                site_url: None,
-                thumb_width: None,
-                analytics_baidu: None,
-                slug: None,
-                children: Some(vec![]),
-                path: None,
-                output_dir: None,
-                breadcrumbs: None,
-                category: "gallery".to_string(),
-                extra: None,
-                about: None,
-                cover: None,
-                cover_thumb: None,
-            })]),
-            path: None,
-            output_dir: None,
-            breadcrumbs: None,
-            category: "gallery".to_string(),
-            extra: None,
-            about: None,
-            cover: None,
-            cover_thumb: None,
-        };
+        let mut root = make_empty_gallery("Blog");
+        root.base_url = Some("/photo/".to_string());
+        root.children = Some(vec![ContentType::Gallery(make_empty_gallery("sub"))]);
 
         let opts = ParseOptions {
+            compress_images: false,
             generate_thumbs: false,
             ..Default::default()
         };
@@ -517,53 +529,15 @@ mod tests {
 
     #[test]
     fn test_case_insensitive_and_reserved_dir_dedup() {
-        let make_gallery = |title: &str| {
-            ContentType::Gallery(Gallery {
-                title: title.to_string(),
-                description: None,
-                author: None,
-                base_url: None,
-                site_url: None,
-                thumb_width: None,
-                analytics_baidu: None,
-                slug: None,
-                children: Some(vec![]),
-                path: None,
-                output_dir: None,
-                breadcrumbs: None,
-                category: "gallery".to_string(),
-                extra: None,
-                about: None,
-                cover: None,
-                cover_thumb: None,
-            })
-        };
-
-        let mut root = Gallery {
-            title: "Root".to_string(),
-            description: None,
-            author: None,
-            base_url: None,
-            site_url: None,
-            thumb_width: None,
-            analytics_baidu: None,
-            slug: None,
-            children: Some(vec![
-                make_gallery("image"),
-                make_gallery("Travel"),
-                make_gallery("travel"),
-            ]),
-            path: None,
-            output_dir: None,
-            breadcrumbs: None,
-            category: "gallery".to_string(),
-            extra: None,
-            about: None,
-            cover: None,
-            cover_thumb: None,
-        };
+        let mut root = make_empty_gallery("Root");
+        root.children = Some(vec![
+            ContentType::Gallery(make_empty_gallery("image")),
+            ContentType::Gallery(make_empty_gallery("Travel")),
+            ContentType::Gallery(make_empty_gallery("travel")),
+        ]);
 
         let opts = ParseOptions {
+            compress_images: false,
             generate_thumbs: false,
             ..Default::default()
         };
